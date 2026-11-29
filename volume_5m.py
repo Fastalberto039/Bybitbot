@@ -247,8 +247,8 @@ def check_binance_symbol(base_url, symbol, last_sent_ts, now):
         f"• Вход: <code>{c}</code> | SL: <code>{sl}</code> (-{sl_pct:.2f}%)\n"
         f"• TP1 (50% в БУ): <code>{tp1}</code> | TP2: <code>{tp2}</code>"
 
-   )
-if pattern == "A":
+    )
+    if pattern == "A":
         fvg_data = get_percoco_15m_fvg(base_url, symbol, is_green, risk_usd=2.20)
         if fvg_data:
             f_bot, f_top, f_entry, f_sl, f_sl_pct, f_usdt, f_tp1, f_tp2 = fvg_data
@@ -262,8 +262,8 @@ if pattern == "A":
         else:
             text += "\n\n⏳ <b>15m FVG:</b> ждём закрытия 3-й свечи на 15m или откат без имбаланса."
 
+    return symbol, text
 
-return symbol, text
 
 
 
