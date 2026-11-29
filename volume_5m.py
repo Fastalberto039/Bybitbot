@@ -97,6 +97,45 @@ def get_working_mirror_and_symbols():
             last_err = e
     raise RuntimeError(f"All mirrors failed: {last_err}")
 
+def get_percoco_15m_fvg(base_url, symbol, is_long, risk_usd=2.20):
+    try:
+        k15 = fetch_json(f"{base_url}/fapi/v1/klines?symbol={symbol}&interval=15m&limit=6")
+        if not isinstance(k15, list) or len(k15) < 4:
+            return None
+        for idx in (len(k15) - 3, len(k15) - 4):
+            if idx < 0:
+                continue
+            c1, c3 = k15[idx], k15[idx + 2]
+            h1, l1 = float(c1[2]), float(c1[3])
+            h3, l3 = float(c3[2]), float(c3[3])
+            curr_price = float(k15[-1][4])
+
+            if is_long and l3 > h1:
+                fvg_top, fvg_bot = l3, h1
+                entry_50 = round((fvg_top + fvg_bot) / 2.0, 6)
+                sl = round(l1 * 0.9985, 6)
+                if curr_price > entry_50 and entry_50 > sl:
+                    sl_pct = ((entry_50 - sl) / entry_50) * 100.0
+                    if 0.25 <= sl_pct <= 3.5:
+                        pos_usdt = min(round(risk_usd / (sl_pct / 100.0)), 180)
+                        tp1 = round(entry_50 + (entry_50 - sl) * 2.5, 6)
+                        tp2 = round(entry_50 + (entry_50 - sl) * 5.0, 6)
+                        return fvg_bot, fvg_top, entry_50, sl, sl_pct, pos_usdt, tp1, tp2
+
+            if (not is_long) and h3 < l1:
+                fvg_top, fvg_bot = l1, h3
+                entry_50 = round((fvg_top + fvg_bot) / 2.0, 6)
+                sl = round(h1 * 1.0015, 6)
+                if curr_price < entry_50 and sl > entry_50:
+                    sl_pct = ((sl - entry_50) / entry_50) * 100.0
+                    if 0.25 <= sl_pct <= 3.5:
+                        pos_usdt = min(round(risk_usd / (sl_pct / 100.0)), 180)
+                        tp1 = round(entry_50 - (sl - entry_50) * 2.5, 6)
+                        tp2 = round(entry_50 - (sl - entry_50) * 5.0, 6)
+                        return fvg_bot, fvg_top, entry_50, sl, sl_pct, pos_usdt, tp1, tp2
+    except Exception:
+        pass
+    return None
 
 def check_binance_symbol(base_url, symbol, last_sent_ts, now):
     if now - float(last_sent_ts) < COOLDOWN_SEC:
@@ -206,8 +245,23 @@ def check_binance_symbol(base_url, symbol, last_sent_ts, now):
         f"💡 <b>Действие:</b> {action_hint}\n"
         f"📐 <b>План (риск $2.20 → ~{pos_usdt} USDT):</b>\n"
         f"• Вход: <code>{c}</code> | SL: <code>{sl}</code> (-{sl_pct:.2f}%)\n"
-        f"• TP1 (50% в БУ): <code>{tp1}</code> | TP2: <code>{tp2}</code>"
-    )
+        f"• TP1 (50% в БУ): <code>{tp1}</code> | TP2: <code>{tp2}</    )
+   )
+   if pattern == "A":
+        fvg_data = get_percoco_15m_fvg(base_url, symbol, is_green, risk_usd=2.20)
+        if fvg_data:
+            f_bot, f_top, f_entry, f_sl, f_sl_pct, f_usdt, f_tp1, f_tp2 = fvg_data
+            text += (
+                f"\n\n🎯 <b>План Перкоко (15m FVG):</b>\n"
+                f"• Зона 15m FVG: <code>{f_bot}</code> — <code>{f_top}</code>\n"
+                f"• Лимитка <b>50% FVG:</b> <code>{f_entry}</code> | Объём: <b>~{f_usdt} USDT</b>\n"
+                f"• Стоп (за 1-ю свечу): <code>{f_sl}</code> (-{f_sl_pct:.2f}% | риск $2.20)\n"
+                f"• TP1 (50% в БУ, 1:2.5): <code>{f_tp1}</code> | TP2 (1:5): <code>{f_tp2}</code>"
+            )
+        else:
+            text += "\n\n⏳ <b>15m FVG:</b> ждём закрытия 3-й свечи на 15m или откат без имбаланса."
+
+
     return symbol, text
 
 
