@@ -263,7 +263,7 @@ if pattern == "A":
             text += "\n\n⏳ <b>15m FVG:</b> ждём закрытия 3-й свечи на 15m или откат без имбаланса."
 
 
-    return symbol, text
+return symbol, text
 
 
 
