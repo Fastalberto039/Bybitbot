@@ -1,14 +1,12 @@
 import os
-import re
 import json
 import time
+import asyncio
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from aiogram import Bot
 
-RAW_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-BOT_TOKEN = RAW_TOKEN.replace("https://telegram.org", "").replace("http://telegram.org", "").strip("/")
-CHAT_ID = os.getenv("CHAT_ID", "").strip()
-
+BOT_TOKEN, CHAT_ID = os.getenv("BOT_TOKEN"), os.getenv("CHAT_ID")
 
 BINANCE_MIRRORS = [
     "https://binance.com",
@@ -19,7 +17,7 @@ BINANCE_MIRRORS = [
 RANK_START = 15
 RANK_END = 500
 MAX_WORKERS = 12
-CACHE_FILE = "sent_cache.json"
+CACHE_FILE = "volume_cache.json"
 COOLDOWN_SEC = 1800
 RISK_USDT = 2.20
 
@@ -48,24 +46,25 @@ def fetch_json(url, timeout=8):
         return json.loads(resp.read().decode("utf-8"))
 
 
+async def _send_async(text):
+    bot = Bot(token=BOT_TOKEN)
+    try:
+        await bot.send_message(chat_id=CHAT_ID, text=text, parse_mode="HTML", disable_web_page_preview=True)
+    finally:
+        await bot.session.close()
+
+
 def send_telegram(text):
     if not BOT_TOKEN or not CHAT_ID:
-        print(f"Ошибка BOT_TOKEN/CHAT_ID (длина BOT_TOKEN: {len(RAW_TOKEN)})")
+        print("Нет BOT_TOKEN или CHAT_ID")
         return False
-    url = f"https://telegram.org{BOT_TOKEN}/sendMessage"
-    payload = json.dumps({
-        "chat_id": CHAT_ID,
-        "text": text,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True,
-    }).encode("utf-8")
-    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            return resp.status == 200
+        asyncio.run(_send_async(text))
+        return True
     except Exception as e:
         print("Ошибка Telegram:", e)
         return False
+
 
 
 def get_working_mirror_and_symbols():
