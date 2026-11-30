@@ -19,7 +19,7 @@ BINANCE_MIRRORS = [
 ]
 
 LOOKBACK = 20
-SPIKE_MULT = 1.5
+SPIKE_MULT = 3.0
 EXTREME_MULT = 5.0
 RANK_START = 19
 RANK_END = 250
@@ -208,7 +208,8 @@ def check_binance_symbol(base_url, symbol, last_sent_ts, now):
     except Exception:
         pass
 
-    if (is_break_hi or is_break_lo) and oi_chg >= -5.0 and ratio >= 1.2 and aggr_pct >= 58.0:
+    if (is_break_hi or is_break_lo) and oi_chg >= 0.5 and ratio >= 3.0 and aggr_pct >= 60.0:
+
 
         pattern_title = "🚀 ПАТТЕРН А: ПРОБОЙ НА НОВЫХ ДЕНЬГАХ (Вход по тренду / на ретесте)"
         action_hint = "Входим по направлению пробоя (или лимиткой на 30% отката свечи), если до 24ч хай/лоя есть запас >1.5%."
