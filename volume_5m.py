@@ -101,16 +101,10 @@ def check_binance_symbol(base_url, symbol, info_24h, last_sent_ts, now):
     if not isinstance(klines, list) or len(klines) < 22:
         return symbol, None
 
-    # Берём последнюю закрытую свечу (-2), чтобы не ловить незакрытый шум
     k = klines[-2]
     prev_ks = klines[-22:-2]
 
-    o = float(k[1])
-    h = float(k[2])
-    l = float(k[3])
-    c = float(k[4])
-    vol = float(k[7])       # объём в USDT
-    taker_buy = float(k[10])  # рыночные покупки в USDT
+    o, h, l, c, vol, taker_buy = map(float, (k[1], k[2], k[3], k[4], k[7], k[10]))
 
     if vol <= 0 or o <= 0 or h <= l:
         return symbol, None
@@ -127,7 +121,6 @@ def check_binance_symbol(base_url, symbol, info_24h, last_sent_ts, now):
     sell_pct = 100.0 - buy_pct
     candle_chg = ((c - o) / o) * 100.0
 
-    # Положение цены внутри суточного диапазона (0% = 24h Low, 100% = 24h High)
     hi24 = info_24h["high24"]
     lo24 = info_24h["low24"]
     range24 = hi24 - lo24
@@ -135,7 +128,6 @@ def check_binance_symbol(base_url, symbol, info_24h, last_sent_ts, now):
         return symbol, None
     pos_in_24h = ((c - lo24) / range24) * 100.0
 
-    # Проверка Открытого Интереса (OI)
     oi_data = fetch_json(
         f"{base_url}/futures/data/openInterestHist?symbol={symbol}&period=5m&limit=4",
         timeout=6,
@@ -153,8 +145,6 @@ def check_binance_symbol(base_url, symbol, info_24h, last_sent_ts, now):
     direction = None
     setup_name = ""
 
-    # 1. КРУПНЫЙ ИГРОК У ДНА (ЛОНГ): цена в нижней трети диапазона 24ч (< 35%),
-    # аномальный объём x3.5+, агрессия покупок >= 60%, приток ОИ >= +0.5% и нет улёта > 1.5%
     if (
         pos_in_24h <= 35.0
         and buy_pct >= 60.0
@@ -164,9 +154,6 @@ def check_binance_symbol(base_url, symbol, info_24h, last_sent_ts, now):
     ):
         direction = "LONG"
         setup_name = "🟢 ЛОНГ · Крупный игрок у дна"
-
-    # 2. КРУПНЫЙ ИГРОК У ПОТОЛКА (ШОРТ): цена в верхней трети диапазона 24ч (> 65%),
-    # аномальный объём x3.5+, агрессия продаж >= 60%, приток ОИ >= +0.5% и нет обвала > 1.5%
     elif (
         pos_in_24h >= 65.0
         and sell_pct >= 60.0
@@ -180,9 +167,8 @@ def check_binance_symbol(base_url, symbol, info_24h, last_sent_ts, now):
     if not direction:
         return symbol, None
 
-    # Системный расчёт под широкий стоп 4.0% (как в примере LIT) и риск $2.20
     sl_pct = 4.0
-    pos_usdt = round(RISK_USDT / (sl_pct / 100.0), 1)  # ровно $55 USDT под риск $2.20
+    pos_usdt = round(RISK_USDT / (sl_pct / 100.0), 1)
 
     if direction == "LONG":
         sl = round(c * 0.96, 6)
@@ -243,6 +229,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
 
 
