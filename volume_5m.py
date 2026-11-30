@@ -202,10 +202,12 @@ def check_binance_symbol(base_url, symbol, info_24h, last_sent_ts, now):
 
         pattern_title = "🚀 ПАТТЕРН А: ПРОБОЙ НА НОВЫХ ДЕНЬГАХ (Вход по тренду / на ретесте)"
         action_hint = "Входим по направлению пробоя (или лимиткой на 30% отката свечи), если до 24ч хай/лоя есть запас >1.5%."
-    elif (is_break_hi or is_break_lo) and oi_chg <= -0.5 and ratio >= 4.0 and aggr_pct >= 60.0:
+    elif (is_break_hi or is_break_lo) and oi_chg <= -0.25 and ratio >= 2.8 and aggr_pct >= 58.0:
+
         pattern_title = "🪤 ПАТТЕРН Б: ВЫНОС ЛИКВИДАЦИЙ (Не догонять! Ждём ложный пробой)"
         action_hint = "Пробой на закрытии стопов! По рынку НЕ входим — ждём возврат цены обратно за пробитый уровень для входа в контртренд."
-    elif (not is_break_hi and not is_break_lo) and oi_chg >= 0.8 and ratio >= 3.0 and aggr_pct >= 62.0:
+    elif (not is_break_hi and not is_break_lo) and oi_chg >= 0.5 and ratio >= 2.2 and aggr_pct >= 60.0:
+
         pattern_title = "🧨 ПАТТЕРН В: НАБОР КРУПНОГО ИГРОКА В ДИАПАЗОНЕ (Ранний выход)"
         action_hint = "Крупный участник заливает новые деньги до пробоя уровня — готовимся к выходу из 20-свечного диапазона."
     else:
