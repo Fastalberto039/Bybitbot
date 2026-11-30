@@ -50,13 +50,21 @@ def fetch_json(url, timeout=8):
         return json.loads(resp.read().decode("utf-8"))
 
 
+import re
+
 def send_telegram(text):
-    if not TG_TOKEN or not TG_CHAT_ID:
-        print("Нет TG_TOKEN или TG_CHAT_ID")
+    raw_token = os.getenv("BOT_TOKEN", "")
+    m = re.search(r"(\d+:[A-Za-z0-9_-]+)", raw_token)
+    token = m.group(1) if m else ""
+    chat_id = os.getenv("CHAT_ID", "").strip()
+
+    if not token or not chat_id:
+        print(f"Ошибка токена/чата. Длина BOT_TOKEN: {len(raw_token)}")
         return False
-    url = f"https://telegram.org{TG_TOKEN}/sendMessage"
+
+    url = f"https://telegram.org{token}/sendMessage"
     payload = json.dumps({
-        "chat_id": TG_CHAT_ID,
+        "chat_id": chat_id,
         "text": text,
         "parse_mode": "HTML",
         "disable_web_page_preview": True,
@@ -68,6 +76,7 @@ def send_telegram(text):
     except Exception as e:
         print("Ошибка Telegram:", e)
         return False
+
 
 
 def get_working_mirror_and_symbols():
