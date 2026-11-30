@@ -206,7 +206,8 @@ def check_binance_symbol(base_url, symbol, info_24h, last_sent_ts, now):
 
         pattern_title = "🪤 ПАТТЕРН Б: ВЫНОС ЛИКВИДАЦИЙ (Не догонять! Ждём ложный пробой)"
         action_hint = "Пробой на закрытии стопов! По рынку НЕ входим — ждём возврат цены обратно за пробитый уровень для входа в контртренд."
-    elif (not is_break_hi and not is_break_lo) and oi_chg >= 0.5 and ratio >= 2.2 and aggr_pct >= 60.0:
+    elif (not is_break_hi and not is_break_lo) and oi_chg >= 0.5 and ratio >= 2.2 and aggr_pct >= 58.0 and abs((c - o) / o * 100.0) <= 0.45:
+
 
         pattern_title = "🧨 ПАТТЕРН В: НАБОР КРУПНОГО ИГРОКА В ДИАПАЗОНЕ (Ранний выход)"
         action_hint = "Крупный участник заливает новые деньги до пробоя уровня — готовимся к выходу из 20-свечного диапазона."
