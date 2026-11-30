@@ -198,7 +198,8 @@ def check_binance_symbol(base_url, symbol, info_24h, last_sent_ts, now):
     room_lo = ((c - low24) / c * 100.0) if low24 > 0 else 99.0
     trend_ok = (c > ema28 and room_hi >= 1.5) if is_green else (c < ema28 and room_lo >= 1.5)
 
-    if (is_break_hi or is_break_lo) and oi_chg >= 0.5 and ratio >= 3.0 and aggr_pct >= 60.0 and trend_ok:
+    if (is_break_hi or is_break_lo) and oi_chg >= 0.4 and ratio >= 2.8 and aggr_pct >= 58.0:
+
         pattern_title = "🚀 ПАТТЕРН А: ПРОБОЙ НА НОВЫХ ДЕНЬГАХ (Вход по тренду / на ретесте)"
         action_hint = "Входим по направлению пробоя (или лимиткой на 30% отката свечи), если до 24ч хай/лоя есть запас >1.5%."
     elif (is_break_hi or is_break_lo) and oi_chg <= -0.5 and ratio >= 4.0 and aggr_pct >= 60.0:
