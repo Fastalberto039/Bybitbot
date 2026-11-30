@@ -6,9 +6,9 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 RAW_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-m = re.search(r"(\d+:[A-Za-z0-9_-]+)", RAW_TOKEN)
-BOT_TOKEN = m.group(1) if m else ""
+BOT_TOKEN = RAW_TOKEN.replace("https://telegram.org", "").replace("http://telegram.org", "").strip("/")
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
+
 
 BINANCE_MIRRORS = [
     "https://binance.com",
