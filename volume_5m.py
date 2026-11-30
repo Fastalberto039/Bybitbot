@@ -1,18 +1,16 @@
 import os
+import re
 import json
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 RAW_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-if "/bot" in RAW_TOKEN:
-    RAW_TOKEN = RAW_TOKEN.split("/bot", 1).pop(1).split("/", 1).pop(0).strip()
-TG_TOKEN = RAW_TOKEN
-TG_CHAT_ID = os.getenv("CHAT_ID", "").strip()
+m = re.search(r"(\d+:[A-Za-z0-9_-]+)", RAW_TOKEN)
+BOT_TOKEN = m.group(1) if m else ""
+CHAT_ID = os.getenv("CHAT_ID", "").strip()
 
-
-
-MIRRORS = [
+BINANCE_MIRRORS = [
     "https://binance.com",
     "https://binance.com",
     "https://binance.com",
@@ -50,21 +48,13 @@ def fetch_json(url, timeout=8):
         return json.loads(resp.read().decode("utf-8"))
 
 
-import re
-
 def send_telegram(text):
-    raw_token = os.getenv("BOT_TOKEN", "")
-    m = re.search(r"(\d+:[A-Za-z0-9_-]+)", raw_token)
-    token = m.group(1) if m else ""
-    chat_id = os.getenv("CHAT_ID", "").strip()
-
-    if not token or not chat_id:
-        print(f"Ошибка токена/чата. Длина BOT_TOKEN: {len(raw_token)}")
+    if not BOT_TOKEN or not CHAT_ID:
+        print(f"Ошибка BOT_TOKEN/CHAT_ID (длина BOT_TOKEN: {len(RAW_TOKEN)})")
         return False
-
-    url = f"https://telegram.org{token}/sendMessage"
+    url = f"https://telegram.org{BOT_TOKEN}/sendMessage"
     payload = json.dumps({
-        "chat_id": chat_id,
+        "chat_id": CHAT_ID,
         "text": text,
         "parse_mode": "HTML",
         "disable_web_page_preview": True,
@@ -78,9 +68,8 @@ def send_telegram(text):
         return False
 
 
-
 def get_working_mirror_and_symbols():
-    for base_url in MIRRORS:
+    for base_url in BINANCE_MIRRORS:
         try:
             tickers = fetch_json(f"{base_url}/fapi/v1/ticker/24hr", timeout=6)
             if not isinstance(tickers, list):
@@ -245,6 +234,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
 
 
