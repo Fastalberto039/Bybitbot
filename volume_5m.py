@@ -78,6 +78,17 @@ def send_telegram(text):
     with urllib.request.urlopen(req, timeout=10) as resp:
         resp.read()
     return True
+
+def calc_ema(values, period):
+    if not values:
+        return 0.0
+    k = 2.0 / (period + 1)
+    ema = values[0]
+    for v in values[1:]:
+        ema = v * k + ema * (1.0 - k)
+    return ema
+
+
 def get_working_mirror_and_symbols():
     last_err = None
     for base_url in BINANCE_MIRRORS:
@@ -90,15 +101,24 @@ def get_working_mirror_and_symbols():
                     and "_" not in str(t.get("symbol", ""))
                 ]
                 usdt_pairs.sort(key=lambda x: float(x.get("quoteVolume") or 0), reverse=True)
-                selected = [t["symbol"] for t in usdt_pairs[RANK_START:RANK_END]]
-                print(f"Mirror OK: {base_url} | Монет Топ 20-250: {len(selected)}")
-                return base_url, selected
+                tickers_map = {}
+            for t in usdt_pairs[RANK_START:RANK_END]:
+                sym = t["symbol"]
+                tickers_map[sym] = {
+                    "high24": float(t.get("highPrice") or 0),
+                    "low24": float(t.get("lowPrice") or 0),
+                    "chg24": float(t.get("priceChangePercent") or 0),
+                }
+            print(f"Mirror OK: {base_url} | Монет Топ 20-250: {len(tickers_map)}")
+            return base_url, tickers_map
+
         except Exception as e:
             last_err = e
     raise RuntimeError(f"All mirrors failed: {last_err}")
 
 
-def check_binance_symbol(base_url, symbol, last_sent_ts, now):
+def check_binance_symbol(base_url, symbol, info_24h, last_sent_ts, now):
+
     if now - float(last_sent_ts) < COOLDOWN_SEC:
         return symbol, None
 
@@ -168,8 +188,17 @@ def check_binance_symbol(base_url, symbol, last_sent_ts, now):
                 oi_txt = f"{oi_chg:+.2f}% ({oi_note})"
     except Exception:
         pass
+    high24 = info_24h.get("high24", 0.0)
+    low24 = info_24h.get("low24", 0.0)
+    k15 = fetch_json(f"{base_url}/fapi/v1/klines?symbol={symbol}&interval=15m&limit=40")
+    if not isinstance(k15, list) or len(k15) < 30:
+        return symbol, None
+    ema28 = calc_ema([float(x[4]) for x in k15[:-1]], 28)
+    room_hi = ((high24 - c) / c * 100.0) if high24 > 0 else 99.0
+    room_lo = ((c - low24) / c * 100.0) if low24 > 0 else 99.0
+    trend_ok = (c > ema28 and room_hi >= 1.5) if is_green else (c < ema28 and room_lo >= 1.5)
 
-    if (is_break_hi or is_break_lo) and oi_chg >= 0.5 and ratio >= 3.0 and aggr_pct >= 60.0:
+    if (is_break_hi or is_break_lo) and oi_chg >= 0.5 and ratio >= 3.0 and aggr_pct >= 60.0 and trend_ok:
         pattern_title = "🚀 ПАТТЕРН А: ПРОБОЙ НА НОВЫХ ДЕНЬГАХ (Вход по тренду / на ретесте)"
         action_hint = "Входим по направлению пробоя (или лимиткой на 30% отката свечи), если до 24ч хай/лоя есть запас >1.5%."
     elif (is_break_hi or is_break_lo) and oi_chg <= -0.5 and ratio >= 4.0 and aggr_pct >= 60.0:
@@ -218,13 +247,13 @@ def main():
     cache = load_cache()
     cache = {k: v for k, v in cache.items() if now - float(v) < 7200}
 
-    base_url, symbols = get_working_mirror_and_symbols()
+    base_url, tickers_map = get_working_mirror_and_symbols()
     alerts = []
 
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         futures = {
-            pool.submit(check_binance_symbol, base_url, sym, cache.get(sym, 0), now): sym
-            for sym in symbols
+            pool.submit(check_binance_symbol, base_url, sym, tickers_map[sym], cache.get(sym, 0), now): sym
+            for sym in tickers_map
         }
         for fut in as_completed(futures):
             try:
@@ -235,7 +264,8 @@ def main():
                 continue
 
     elapsed = time.time() - t0
-    print(f"Готово за {elapsed:.1f}с | Проверено: {len(symbols)} | Умных аномалий: {len(alerts)}")
+    print(f"Готово за {elapsed:.1f}с | Проверено: {len(tickers_map)} | Сигналов: {len(alerts)}")
+
 
     for sym, text in alerts:
         try:
