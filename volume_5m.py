@@ -104,17 +104,19 @@ def check_binance_symbol(base_url, symbol, info_24h, last_sent_ts, now):
     k = klines[-2]
     prev_ks = klines[-22:-2]
 
-    o, h, l, c, vol, taker_buy = map(float, (k[1], k[2], k[3], k[4], k[7], k[10]))
+    _, o_s, h_s, l_s, c_s, _, _, vol_s, _, _, taker_s, _ = k
+    o, h, l, c, vol, taker_buy = map(float, (o_s, h_s, l_s, c_s, vol_s, taker_s))
 
     if vol <= 0 or o <= 0 or h <= l:
         return symbol, None
 
-    avg_vol = sum(float(x[7]) for x in prev_ks) / len(prev_ks)
+    prev_vols = [float(v) for _, _, _, _, _, _, _, v, *_ in prev_ks]
+    avg_vol = sum(prev_vols) / len(prev_vols)
     if avg_vol <= 0:
         return symbol, None
 
     ratio = vol / avg_vol
-    if ratio < 3.5:
+    if ratio < 2.4:
         return symbol, None
 
     buy_pct = (taker_buy / vol) * 100.0
@@ -146,20 +148,20 @@ def check_binance_symbol(base_url, symbol, info_24h, last_sent_ts, now):
     setup_name = ""
 
     if (
-        pos_in_24h <= 35.0
-        and buy_pct >= 60.0
-        and oi_chg >= 0.5
-        and -0.3 <= candle_chg <= 1.5
-        and (c >= o or lower_wick >= 0.45)
+        pos_in_24h <= 45.0
+        and buy_pct >= 58.0
+        and oi_chg >= 0.25
+        and -0.3 <= candle_chg <= 2.2
+        and (c >= o or lower_wick >= 0.40)
     ):
         direction = "LONG"
         setup_name = "🟢 ЛОНГ · Крупный игрок у дна"
     elif (
-        pos_in_24h >= 65.0
-        and sell_pct >= 60.0
-        and oi_chg >= 0.5
-        and -1.5 <= candle_chg <= 0.3
-        and (c <= o or upper_wick >= 0.45)
+        pos_in_24h >= 55.0
+        and sell_pct >= 58.0
+        and oi_chg >= 0.25
+        and -2.2 <= candle_chg <= 0.3
+        and (c <= o or upper_wick >= 0.40)
     ):
         direction = "SHORT"
         setup_name = "🔴 ШОРТ · Крупный игрок у потолка"
@@ -229,6 +231,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
 
 
