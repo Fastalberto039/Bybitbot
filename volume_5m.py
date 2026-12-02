@@ -174,18 +174,30 @@ def check_squeeze(base_url, sym, info, last_ts, now):
     if buy_pct < 55.0:
         return sym, None
 
-    oi_data = fetch_json(
-        f"{base_url}/futures/data/openInterestHist?symbol={sym}&period=5m&limit=4",
+        oi_data = fetch_json(
+        f"{base_url}/futures/data/openInterestHist?symbol={sym}&period=5m&limit=7",
         timeout=6,
     )
-    if not isinstance(oi_data, list) or len(oi_data) < 3:
+    if not isinstance(oi_data, list) or len(oi_data) < 7:
         return sym, None
 
-    oi_now = float(oi_data.pop()["sumOpenInterestValue"])
-    oi_prev = float(oi_data.pop(0)["sumOpenInterestValue"])
-    oi_chg = ((oi_now - oi_prev) / oi_prev * 100.0) if oi_prev > 0 else 0.0
-    if oi_chg < MIN_OI_CHG_PCT:
+    oi_vals = list(float(x.get("sumOpenInterestValue") or 0) for x in oi_data)
+    oi_first = oi_vals.pop(0)
+    oi_last = oi_vals.pop()
+    oi_chg = ((oi_last - oi_first) / oi_first * 100.0) if oi_first > 0 else 0.0
+
+    prev = oi_first
+    growing_steps = 0
+    for val in oi_vals:
+        if val > prev:
+            growing_steps += 1
+        prev = val
+    if oi_last > prev:
+        growing_steps += 1
+
+    if oi_chg < 1.5 or growing_steps < 4:
         return sym, None
+
 
     low_recent = min(float(x[3]) for x in klines[-6:])
     sl = round(min(low_recent * 0.996, c_now * 0.975), 6)
