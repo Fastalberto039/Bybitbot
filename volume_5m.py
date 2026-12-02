@@ -17,7 +17,7 @@ BINANCE_MIRRORS = (
 
 SHORT_SQUEEZE_MAX_FR = -0.05
 LONG_SQUEEZE_MIN_FR = 0.05
-MIN_OI_CHG_30M = 1.5
+MIN_OI_CHG_15M = 1.0
 MIN_PRICE_CHG_15M = 1.2
 MIN_VOL_RATIO = 2.0
 MIN_VOL_24H = 3_000_000
@@ -189,27 +189,16 @@ def check_squeeze(base_url, sym, info, last_ts, now):
         return sym, None
 
     oi_data = fetch_json(
-        f"{base_url}/futures/data/openInterestHist?symbol={sym}&period=5m&limit=7",
+        f"{base_url}/futures/data/openInterestHist?symbol={sym}&period=5m&limit=4",
         timeout=6,
     )
-    if not isinstance(oi_data, list) or len(oi_data) < 7:
+    if not isinstance(oi_data, list) or len(oi_data) < 3:
         return sym, None
 
-    oi_vals = list(float(x.get("sumOpenInterestValue") or 0) for x in oi_data)
-    oi_first = oi_vals.pop(0)
-    oi_last = oi_vals.pop()
-    oi_chg = ((oi_last - oi_first) / oi_first * 100.0) if oi_first > 0 else 0.0
-
-    prev = oi_first
-    growing_steps = 0
-    for val in oi_vals:
-        if val > prev:
-            growing_steps += 1
-        prev = val
-    if oi_last > prev:
-        growing_steps += 1
-
-    if oi_chg < MIN_OI_CHG_30M or growing_steps < 4:
+    oi_now = float(oi_data.pop().get("sumOpenInterestValue") or 0)
+    oi_prev = float(oi_data.pop(0).get("sumOpenInterestValue") or 0)
+    oi_chg = ((oi_now - oi_prev) / oi_prev * 100.0) if oi_prev > 0 else 0.0
+    if oi_chg < MIN_OI_CHG_15M:
         return sym, None
 
     if mode == "SHORT_SQUEEZE":
@@ -225,7 +214,7 @@ def check_squeeze(base_url, sym, info, last_ts, now):
             f"🪙 Монета: <b>{sym}</b> (🟢 ЛОНГ-ИМПУЛЬС)\n"
             f"💸 Фандинг: <b>{info['funding_pct']:+.4f}%</b> (шортисты платят!)\n"
             f"📈 Рост цены (15m): <b>+{chg_15m:.2f}%</b> (24ч: {info['chg24']:+.1f}%)\n"
-            f"📊 ОИ (30m): <b>+{oi_chg:.2f}%</b> | Объём: <b>x{vol_ratio:.1f}</b> (покупки {buy_pct:.0f}%)\n"
+            f"📊 ОИ (15m): <b>+{oi_chg:.2f}%</b> | Объём: <b>x{vol_ratio:.1f}</b> (покупки {buy_pct:.0f}%)\n"
             f"💡 <b>Действие:</b> Вход по тренду / на 30% откате свечи — толпа заперта в шортах и платит фандинг.\n"
             f"📐 <b>План (риск ${RISK_USDT:.2f} → ~{pos_usdt} USDT):</b>\n"
             f"• Вход: <code>{c_now}</code> | SL: <code>{sl}</code> (-{sl_pct:.2f}%)\n"
@@ -244,7 +233,7 @@ def check_squeeze(base_url, sym, info, last_ts, now):
             f"🪙 Монета: <b>{sym}</b> (🔴 ШОРТ-ИМПУЛЬС)\n"
             f"💸 Фандинг: <b>{info['funding_pct']:+.4f}%</b> (лонгисты перегреты и платят!)\n"
             f"📉 Падение цены (15m): <b>{chg_15m:.2f}%</b> (24ч: {info['chg24']:+.1f}%)\n"
-            f"📊 ОИ (30m): <b>+{oi_chg:.2f}%</b> | Объём: <b>x{vol_ratio:.1f}</b> (продажи {sell_pct:.0f}%)\n"
+            f"📊 ОИ (15m): <b>+{oi_chg:.2f}%</b> | Объём: <b>x{vol_ratio:.1f}</b> (продажи {sell_pct:.0f}%)\n"
             f"💡 <b>Действие:</b> Вход в шорт на 30% откате свечи — перегретые лонгисты заперты и льют по рынку.\n"
             f"📐 <b>План (риск ${RISK_USDT:.2f} → ~{pos_usdt} USDT):</b>\n"
             f"• Вход: <code>{c_now}</code> | SL: <code>{sl}</code> (-{sl_pct:.2f}%)\n"
@@ -288,6 +277,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
 
 
