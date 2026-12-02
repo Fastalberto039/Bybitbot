@@ -15,8 +15,9 @@ BINANCE_MIRRORS = (
     "https://binance.com",
 )
 
-MAX_FUNDING_PCT = -0.05
-MIN_OI_CHG_PCT = 1.0
+SHORT_SQUEEZE_MAX_FR = -0.05
+LONG_SQUEEZE_MIN_FR = 0.05
+MIN_OI_CHG_30M = 1.5
 MIN_PRICE_CHG_15M = 1.2
 MIN_VOL_RATIO = 2.0
 MIN_VOL_24H = 3_000_000
@@ -108,7 +109,11 @@ def get_candidates():
                     continue
 
                 funding_pct = float(p.get("lastFundingRate") or 0) * 100.0
-                if funding_pct > MAX_FUNDING_PCT:
+                if funding_pct <= SHORT_SQUEEZE_MAX_FR:
+                    mode = "SHORT_SQUEEZE"
+                elif funding_pct >= LONG_SQUEEZE_MIN_FR:
+                    mode = "LONG_SQUEEZE"
+                else:
                     continue
 
                 t = ticker_map.get(sym)
@@ -117,17 +122,19 @@ def get_candidates():
 
                 vol24 = float(t.get("quoteVolume") or 0)
                 chg24 = float(t.get("priceChangePercent") or 0)
-                if vol24 < MIN_VOL_24H or chg24 <= 0:
+                if vol24 < MIN_VOL_24H:
+                    continue
+                if mode == "SHORT_SQUEEZE" and chg24 <= 0:
                     continue
 
                 candidates[sym] = {
+                    "mode": mode,
                     "funding_pct": funding_pct,
                     "chg24": chg24,
                     "vol24": vol24,
-                    "high24": float(t.get("highPrice") or 0),
                 }
 
-            print(f"Mirror OK: {base_url} | Монет с фандингом <= {MAX_FUNDING_PCT}% на Bybit: {len(candidates)}")
+            print(f"Mirror OK: {base_url} | Кандидатов (шорт+лонг сквиз) на Bybit: {len(candidates)}")
             return base_url, candidates
         except Exception:
             continue
@@ -138,6 +145,7 @@ def check_squeeze(base_url, sym, info, last_ts, now):
     if now - last_ts < COOLDOWN_SEC:
         return sym, None
 
+    mode = info["mode"]
     klines = fetch_json(f"{base_url}/fapi/v1/klines?symbol={sym}&interval=5m&limit=25", timeout=6)
     if not isinstance(klines, list) or len(klines) < 22:
         return sym, None
@@ -152,7 +160,9 @@ def check_squeeze(base_url, sym, info, last_ts, now):
         return sym, None
 
     chg_15m = (c_now - c_15m) / c_15m * 100.0
-    if chg_15m < MIN_PRICE_CHG_15M:
+    if mode == "SHORT_SQUEEZE" and chg_15m < MIN_PRICE_CHG_15M:
+        return sym, None
+    if mode == "LONG_SQUEEZE" and chg_15m > -MIN_PRICE_CHG_15M:
         return sym, None
 
     vol_last = float(k_last[7])
@@ -171,10 +181,14 @@ def check_squeeze(base_url, sym, info, last_ts, now):
 
     taker_buy = float(active_k[10])
     buy_pct = (taker_buy / active_vol * 100.0) if active_vol > 0 else 50.0
-    if buy_pct < 55.0:
+    sell_pct = 100.0 - buy_pct
+
+    if mode == "SHORT_SQUEEZE" and buy_pct < 55.0:
+        return sym, None
+    if mode == "LONG_SQUEEZE" and sell_pct < 55.0:
         return sym, None
 
-        oi_data = fetch_json(
+    oi_data = fetch_json(
         f"{base_url}/futures/data/openInterestHist?symbol={sym}&period=5m&limit=7",
         timeout=6,
     )
@@ -195,28 +209,48 @@ def check_squeeze(base_url, sym, info, last_ts, now):
     if oi_last > prev:
         growing_steps += 1
 
-    if oi_chg < 1.5 or growing_steps < 4:
+    if oi_chg < MIN_OI_CHG_30M or growing_steps < 4:
         return sym, None
 
+    if mode == "SHORT_SQUEEZE":
+        low_recent = min(float(x[3]) for x in klines[-6:])
+        sl = round(min(low_recent * 0.996, c_now * 0.975), 6)
+        sl_pct = max((c_now - sl) / c_now * 100.0, 1.0)
+        pos_usdt = round(RISK_USDT / (sl_pct / 100.0), 1)
+        tp1 = round(c_now * (1.0 + sl_pct * 2.0 / 100.0), 6)
+        tp2 = round(c_now * (1.0 + sl_pct * 3.5 / 100.0), 6)
 
-    low_recent = min(float(x[3]) for x in klines[-6:])
-    sl = round(min(low_recent * 0.996, c_now * 0.975), 6)
-    sl_pct = max((c_now - sl) / c_now * 100.0, 1.0)
-    pos_usdt = round(RISK_USDT / (sl_pct / 100.0), 1)
-    tp1 = round(c_now * (1.0 + sl_pct * 2.0 / 100.0), 6)
-    tp2 = round(c_now * (1.0 + sl_pct * 3.5 / 100.0), 6)
+        msg = (
+            f"🔥 <b>ШОРТ-СКВИЗ: РОСТ + ОИ + МИНУС ФАНДИНГ</b>\n"
+            f"🪙 Монета: <b>{sym}</b> (🟢 ЛОНГ-ИМПУЛЬС)\n"
+            f"💸 Фандинг: <b>{info['funding_pct']:+.4f}%</b> (шортисты платят!)\n"
+            f"📈 Рост цены (15m): <b>+{chg_15m:.2f}%</b> (24ч: {info['chg24']:+.1f}%)\n"
+            f"📊 ОИ (30m): <b>+{oi_chg:.2f}%</b> | Объём: <b>x{vol_ratio:.1f}</b> (покупки {buy_pct:.0f}%)\n"
+            f"💡 <b>Действие:</b> Вход по тренду / на 30% откате свечи — толпа заперта в шортах и платит фандинг.\n"
+            f"📐 <b>План (риск ${RISK_USDT:.2f} → ~{pos_usdt} USDT):</b>\n"
+            f"• Вход: <code>{c_now}</code> | SL: <code>{sl}</code> (-{sl_pct:.2f}%)\n"
+            f"• TP1 (50% в БУ): <code>{tp1}</code> | TP2: <code>{tp2}</code>"
+        )
+    else:
+        high_recent = max(float(x[2]) for x in klines[-6:])
+        sl = round(max(high_recent * 1.004, c_now * 1.025), 6)
+        sl_pct = max((sl - c_now) / c_now * 100.0, 1.0)
+        pos_usdt = round(RISK_USDT / (sl_pct / 100.0), 1)
+        tp1 = round(c_now * (1.0 - sl_pct * 2.0 / 100.0), 6)
+        tp2 = round(c_now * (1.0 - sl_pct * 3.5 / 100.0), 6)
 
-    msg = (
-        f"🔥 <b>ШОРТ-СКВИЗ: РОСТ + ОИ + МИНУС ФАНДИНГ</b>\n"
-        f"🪙 Монета: <b>{sym}</b> (🟢 ЛОНГ-ИМПУЛЬС)\n"
-        f"💸 Фандинг: <b>{info['funding_pct']:+.4f}%</b> (шортисты платят!)\n"
-        f"📈 Рост цены (15m): <b>+{chg_15m:.2f}%</b> (24ч: +{info['chg24']:.1f}%)\n"
-        f"📊 ОИ (15m): <b>+{oi_chg:.2f}%</b> | Объём: <b>x{vol_ratio:.1f}</b> (покупки {buy_pct:.0f}%)\n"
-        f"💡 <b>Действие:</b> Вход по тренду / на 30% откате свечи — толпа заперта в шортах и платит фандинг.\n"
-        f"📐 <b>План (риск ${RISK_USDT:.2f} → ~{pos_usdt} USDT):</b>\n"
-        f"• Вход: <code>{c_now}</code> | SL: <code>{sl}</code> (-{sl_pct:.2f}%)\n"
-        f"• TP1 (50% в БУ): <code>{tp1}</code> | TP2: <code>{tp2}</code>"
-    )
+        msg = (
+            f"🩸 <b>ЛОНГ-СКВИЗ: ПАДЕНИЕ + ОИ + ПЛЮС ФАНДИНГ</b>\n"
+            f"🪙 Монета: <b>{sym}</b> (🔴 ШОРТ-ИМПУЛЬС)\n"
+            f"💸 Фандинг: <b>{info['funding_pct']:+.4f}%</b> (лонгисты перегреты и платят!)\n"
+            f"📉 Падение цены (15m): <b>{chg_15m:.2f}%</b> (24ч: {info['chg24']:+.1f}%)\n"
+            f"📊 ОИ (30m): <b>+{oi_chg:.2f}%</b> | Объём: <b>x{vol_ratio:.1f}</b> (продажи {sell_pct:.0f}%)\n"
+            f"💡 <b>Действие:</b> Вход в шорт на 30% откате свечи — перегретые лонгисты заперты и льют по рынку.\n"
+            f"📐 <b>План (риск ${RISK_USDT:.2f} → ~{pos_usdt} USDT):</b>\n"
+            f"• Вход: <code>{c_now}</code> | SL: <code>{sl}</code> (-{sl_pct:.2f}%)\n"
+            f"• TP1 (50% в БУ): <code>{tp1}</code> | TP2: <code>{tp2}</code>"
+        )
+
     return sym, msg
 
 
