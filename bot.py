@@ -1,194 +1,283 @@
-import os, json, time, asyncio, aiohttp
+import os
+import json
+import time
+import asyncio
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from aiogram import Bot
-from setups import evaluate_all_9_setups, fmt_usd, calc_ema
 
-BOT_TOKEN, CHAT_ID = os.getenv("BOT_TOKEN"), os.getenv("CHAT_ID")
-RANK_START, RANK_END, MIN_VOL_USD, COOLDOWN_SEC = 20, 250, 5_000_000, 7200
-CACHE_FILE = "sent_cache.json"
-BLACKLIST = {"XAUUSDT", "XAGUSDT", "NVDAUSDT", "TSLAUSDT", "AAPLUSDT", "COINUSDT", "MSTRUSDT", "QQQUSDT", "SPYUSDT", "GLDUSDT", "SLVUSDT"}
-BINANCE_URLS = ["https://binance.com", "https://binance.com", "https://binance.com", "https://binance.com"]
-BYBIT_URLS = ["https://bybit.com", "https://bytick.com"]
+BOT_TOKEN = "".join(os.getenv("BOT_TOKEN", "").split())
+CHAT_ID = "".join(os.getenv("CHAT_ID", "").split())
+
+BINANCE_MIRRORS = (
+    "https://binance.com",
+    "https://binance.com",
+    "https://binance.com",
+)
+
+SHORT_SQUEEZE_MAX_FR = -0.05
+LONG_SQUEEZE_MIN_FR = 0.05
+MIN_OI_CHG_15M = 1.0
+MIN_PRICE_CHG_15M = 1.2
+MIN_VOL_RATIO = 2.0
+MIN_VOL_24H = 3_000_000
+COOLDOWN_SEC = 1800
+RISK_USDT = 2.20
+CACHE_FILE = "volume_cache.json"
+MAX_WORKERS = 12
 
 
 def load_cache():
+    if os.path.exists(CACHE_FILE):
+        try:
+            with open(CACHE_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+
+def save_cache(cache):
     try:
-        return json.load(open(CACHE_FILE, encoding="utf-8")) if os.path.exists(CACHE_FILE) else {}
-    except Exception:
-        return {}
-
-
-def save_cache(c):
-    now = time.time()
-    json.dump({k: v for k, v in c.items() if now - v < COOLDOWN_SEC * 2}, open(CACHE_FILE, "w", encoding="utf-8"))
-
-
-def valid_sym(s, ok=None):
-    return s.endswith("USDT") and "_" not in s and not s.endswith("PERP") and s not in BLACKLIST and "STOCK" not in s and (ok is None or s in ok)
-
-
-async def fjson(s, url, p=None):
-    try:
-        async with s.get(url, params=p, headers={"User-Agent": "Mozilla/5.0"}, timeout=10) as r:
-            return await r.json() if r.status == 200 else None
-    except Exception:
-        return None
-
-
-async def get_src(s):
-    for u in BINANCE_URLS:
-        if await fjson(s, f"{u}/fapi/v1/ping") is not None:
-            return u
-    return "BYBIT"
-
-
-async def fbybit(s, ep, p=None):
-    for u in BYBIT_URLS:
-        d = await fjson(s, f"{u}{ep}", p)
-        if d and d.get("retCode") == 0:
-            return d
-    return None
-
-
-async def get_btc(s, src):
-    try:
-        kl = await fjson(s, f"{src}/fapi/v1/klines", {"symbol": "BTCUSDT", "interval": "15m", "limit": 65}) if src != "BYBIT" else None
-        if isinstance(kl, list) and len(kl) >= 35:
-            cl = [float(x.pop(4)) for x in kl]
-        else:
-            kb = await fbybit(s, "/v5/market/kline", {"category": "linear", "symbol": "BTCUSDT", "interval": "15", "limit": 65})
-            cl = [float(x.pop(4)) for x in reversed(kb["result"]["list"])] if kb and len(kb["result"]["list"]) >= 35 else []
-        if cl:
-            c, p = cl[-1], cl[-5]
-            return {"price": c, "chg_1h": (c - p) / p * 100 if p else 0.0, "above_ema": c >= calc_ema(cl[-60:], 28)}
+        with open(CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(cache, f)
     except Exception:
         pass
-    return None
-async def get_uni(s, src):
-    if src != "BYBIT":
-        info = await fjson(s, f"{src}/fapi/v1/exchangeInfo")
-        ok = {x["symbol"] for x in (info or {}).get("symbols", []) if x.get("status") == "TRADING" and x.get("contractType") == "PERPETUAL" and x.get("underlyingType", "COIN") == "COIN"} or None
-        tk, pr = await asyncio.gather(fjson(s, f"{src}/fapi/v1/ticker/24hr"), fjson(s, f"{src}/fapi/v1/premiumIndex"))
-        if isinstance(tk, list) and isinstance(pr, list):
-            fm = {p["symbol"]: float(p.get("lastFundingRate", 0)) * 100 for p in pr}
-            rk = sorted([t for t in tk if valid_sym(t["symbol"], ok) and float(t.get("quoteVolume", 0)) >= MIN_VOL_USD], key=lambda x: float(x.get("quoteVolume", 0)), reverse=True)
-            uni = [{"symbol": it["symbol"], "price": float(it["lastPrice"]), "funding": fm.get(it["symbol"], 0.0), "source": src} for it in rk[RANK_START:RANK_END]]
-            if uni:
-                return uni
-    d = await fbybit(s, "/v5/market/tickers", {"category": "linear"})
-    if d:
-        rk = sorted([x for x in d["result"]["list"] if valid_sym(x["symbol"]) and float(x.get("turnover24h", 0)) >= MIN_VOL_USD], key=lambda x: float(x.get("turnover24h", 0)), reverse=True)
-        return [{"symbol": it["symbol"], "price": float(it["lastPrice"]), "funding": float(it.get("fundingRate", 0)) * 100, "source": "BYBIT"} for it in rk[RANK_START:RANK_END]]
-    return []
 
 
-async def get_hist(s, sym, src):
-    if src != "BYBIT":
-        kl, k15, oi, gl, tp = await asyncio.gather(
-            fjson(s, f"{src}/fapi/v1/klines", {"symbol": sym, "interval": "1h", "limit": 48}),
-            fjson(s, f"{src}/fapi/v1/klines", {"symbol": sym, "interval": "15m", "limit": 100}),
-            fjson(s, f"{src}/futures/data/openInterestHist", {"symbol": sym, "period": "1h", "limit": 24}),
-            fjson(s, f"{src}/futures/data/globalLongShortAccountRatio", {"symbol": sym, "period": "1h", "limit": 1}),
-            fjson(s, f"{src}/futures/data/topLongShortPositionRatio", {"symbol": sym, "period": "1h", "limit": 1}),
+def fetch_json(url, timeout=8):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+async def _send_async(text):
+    bot = Bot(token=BOT_TOKEN)
+    try:
+        await bot.send_message(
+            chat_id=CHAT_ID,
+            text=text,
+            parse_mode="HTML",
+            disable_web_page_preview=True,
         )
-        if isinstance(kl, list) and len(kl) >= 24 and isinstance(oi, list) and len(oi) >= 6:
-            c = [(float(o), float(h), float(l), float(cl), float(v), float(tb)) for _, o, h, l, cl, v, _, _, _, tb, *_ in kl]
-            c15 = [(float(o), float(h), float(l), float(cl), float(v)) for _, o, h, l, cl, v, *_ in k15] if isinstance(k15, list) else []
-            return c, c15, [float(x["sumOpenInterestValue"]) for x in oi], float(next(iter(gl))["longAccount"]) * 100 if gl else 50.0, float(next(iter(tp))["longAccount"]) * 100 if tp else 50.0
-    kb, k15b, oib, acb = await asyncio.gather(
-        fbybit(s, "/v5/market/kline", {"category": "linear", "symbol": sym, "interval": "60", "limit": 48}),
-        fbybit(s, "/v5/market/kline", {"category": "linear", "symbol": sym, "interval": "15", "limit": 100}),
-        fbybit(s, "/v5/market/open-interest", {"category": "linear", "symbol": sym, "intervalTime": "1h", "limit": 24}),
-        fbybit(s, "/v5/market/account-ratio", {"category": "linear", "symbol": sym, "period": "1h", "limit": 1}),
-    )
-    if kb and oib and len(kb["result"]["list"]) >= 24 and len(oib["result"]["list"]) >= 6:
-        c = [(float(o), float(h), float(l), float(cl), float(v), float(v) * 0.5) for _, o, h, l, cl, v, *_ in reversed(kb["result"]["list"])]
-        c15 = [(float(o), float(h), float(l), float(cl), float(v)) for _, o, h, l, cl, v, *_ in reversed(k15b["result"]["list"])] if k15b else []
-        rl = float(next(iter(acb["result"]["list"]))["buyRatio"]) * 100 if acb and acb["result"]["list"] else 50.0
-        tpb = await fjson(s, "https://binance.com", {"symbol": sym, "period": "1h", "limit": 1})
-        return c, c15, [float(x["openInterest"]) for x in reversed(oib["result"]["list"])], rl, float(next(iter(tpb))["longAccount"]) * 100 if tpb else 100.0 - rl
-    return None, None, None, 50.0, 50.0
-def strict_ok(hits, p_chg, oi_chg, rl, wl, up_poc, dn_poc, cvd, nd, fund, btc):
-    txt = " | ".join(hits)
-    if "внутри НЕ входить" in txt or "БОКОВИК (ФЛЭТ)" in txt:
+    finally:
+        await bot.session.close()
+
+
+def send_telegram(text):
+    if not BOT_TOKEN or not CHAT_ID:
+        print("Нет BOT_TOKEN или CHAT_ID")
         return False
-    hl, hs = any("рассмотреть ЛОНГ" in h for h in hits), any("рассмотреть ШОРТ" in h for h in hits)
-    if hl == hs:
-        return False
-    if hl:
-        if "НИСХОДЯЩИЙ" in txt or "ниже пучка" in txt or oi_chg < 0.8 or wl < 54.0 or cvd <= 0 or fund >= 0.025 or p_chg >= 5.0:
-            return False
-        if (btc and (not btc["above_ema"] or btc["chg_1h"] <= -0.4)) or not up_poc or list(up_poc).pop(1) < 1.0:
-            return False
+    try:
+        asyncio.run(_send_async(text))
         return True
-    if "ВОСХОДЯЩИЙ" in txt or "выше пучка" in txt or cvd >= 0 or p_chg <= -5.0 or not dn_poc or list(dn_poc).pop(1) < 1.0:
+    except Exception as e:
+        print("Ошибка Telegram:", e)
         return False
-    if btc and btc["above_ema"] and btc["chg_1h"] >= 0.4:
-        return False
-    return (100.0 - wl) >= 54.0 or (rl >= 58.0 and fund > 0.0)
 
 
-def fmt_msg(it, hits, p_chg, oi_chg, rl, wl, up_poc, dn_poc, cvd, nd, candles, eb, btc):
-    hl = any("рассмотреть ЛОНГ" in h for h in hits)
-    v = "🟢 <b>ИТОГ: ЧИСТЫЙ ЛОНГ</b>" if hl else "🔴 <b>ИТОГ: ЧИСТЫЙ ШОРТ</b>"
-    pocs = ([f"⬆️ {list(up_poc).pop(0)}"] if up_poc else []) + ([f"⬇️ {list(dn_poc).pop(0)}"] if dn_poc else [])
-    h24, l24 = max(h for _, h, _, _, _, *_ in candles[-24:]), min(l for _, _, l, _, _, *_ in candles[-24:])
-    bline = f"🧭 <b>BTC:</b> {btc['price']} ({btc['chg_1h']:+.2f}%, {'выше' if btc['above_ema'] else 'ниже'} EMA28)" if btc else ""
-    anom = []
-    if abs(p_chg) <= 1.5 and oi_chg >= 2.5:
-        anom.append(f"🧨 <b>СЖАТАЯ ПРУЖИНА ОИ:</b> цена {p_chg:+.2f}% при ОИ {oi_chg:+.2f}%")
-    if abs(it["funding"]) >= 0.035:
-        anom.append(f"🔥 <b>АНОМАЛЬНЫЙ ФАНДИНГ:</b> {round(it['funding'], 4)}% (топливо для выноса!)")
-    plan = ""
-    if eb:
-        eb_l = list(eb)
-        e, sl = (round(eb_l.pop(1), 6), round(eb_l.pop(0) * 0.992, 6)) if hl else (round(eb_l.pop(0), 6), round(eb_l.pop(0) * 1.008, 6))
-        sl_pct = max(abs(e - sl) / e * 100.0, 0.35)
-        pos_usdt = min(round(2.20 / (sl_pct / 100.0)), 180)
-        tp1, tp2 = (round(e * 1.018, 6), round(e * 1.036, 6)) if hl else (round(e * 0.982, 6), round(e * 0.964, 6))
-        plan = f"\n📐 <b>План (риск $2.20 → ~{pos_usdt} USDT):</b>\n• Вход: <code>{e}</code> | SL: <code>{sl}</code> (-{sl_pct:.2f}%)\n• TP: <code>{tp1}</code> → <code>{tp2}</code>"
-    return "\n".join([
-        f"⚡️ <b>СНАЙПЕР: {it['symbol']}</b> | {'Binance' if it['source'] != 'BYBIT' else 'Bybit'}", v, bline,
-    ] + anom + [
-        f"💰 <b>Цена:</b> {it['price']} ({p_chg:+.2f}%) | 💸 <b>Фандинг:</b> {round(it['funding'], 4)}%",
-        f"🎯 <b>POC:</b> {' | '.join(pocs)} | 📈 <b>ОИ:</b> {oi_chg:+.2f}%",
-        f"💥 <b>Ликв. 25x:</b> шортов выше <code>{round(l24*1.04, 6)}</code> | лонгов ниже <code>{round(h24*0.96, 6)}</code>",
-        f"👥 <b>Толпа:</b> {round(rl,1)}% Л / {round(100-rl,1)}% Ш | 🐋 <b>Киты:</b> {round(wl,1)}% Л",
-        f"📊 <b>CVD:</b> {fmt_usd(cvd)} | ⚖️ <b>Net Delta:</b> {fmt_usd(nd)}", "", "<b>Сетапы:</b>"
-    ] + [f"• {h.replace('<', 'ниже ')}" for h in hits] + ([plan] if plan else []))
+def get_bybit_symbols():
+    try:
+        data = fetch_json("https://bybit.com", timeout=6)
+        items = data.get("result", {}).get("list", ())
+        return {
+            x.get("symbol") for x in items
+            if x.get("status") == "Trading" and x.get("quoteCoin") == "USDT"
+        }
+    except Exception as e:
+        print("Не удалось получить список Bybit:", e)
+        return set()
 
 
+def get_candidates():
+    bybit_syms = get_bybit_symbols()
+    for base_url in BINANCE_MIRRORS:
+        try:
+            prem_list = fetch_json(f"{base_url}/fapi/v1/premiumIndex", timeout=6)
+            tickers = fetch_json(f"{base_url}/fapi/v1/ticker/24hr", timeout=6)
+            if not isinstance(prem_list, list) or not isinstance(tickers, list):
+                continue
+
+            ticker_map = {t.get("symbol"): t for t in tickers}
+            candidates = {}
+
+            for p in prem_list:
+                sym = p.get("symbol", "")
+                if not sym.endswith("USDT") or "_" in sym:
+                    continue
+                if bybit_syms and sym not in bybit_syms:
+                    continue
+
+                funding_pct = float(p.get("lastFundingRate") or 0) * 100.0
+                if funding_pct <= SHORT_SQUEEZE_MAX_FR:
+                    mode = "SHORT_SQUEEZE"
+                elif funding_pct >= LONG_SQUEEZE_MIN_FR:
+                    mode = "LONG_SQUEEZE"
+                else:
+                    continue
+
+                t = ticker_map.get(sym)
+                if not t:
+                    continue
+
+                vol24 = float(t.get("quoteVolume") or 0)
+                chg24 = float(t.get("priceChangePercent") or 0)
+                if vol24 < MIN_VOL_24H:
+                    continue
+                if mode == "SHORT_SQUEEZE" and chg24 <= 0:
+                    continue
+
+                candidates[sym] = {
+                    "mode": mode,
+                    "funding_pct": funding_pct,
+                    "chg24": chg24,
+                    "vol24": vol24,
+                }
+
+            print(f"Mirror OK: {base_url} | Кандидатов (шорт+лонг сквиз) на Bybit: {len(candidates)}")
+            return base_url, candidates
+        except Exception:
+            continue
+    raise RuntimeError("Не удалось подключиться к Binance")
 
 
-async def worker(sem, s, bot, it, cache, lock, st, btc):
-    async with sem:
-        c, c15, oi, rl, wl = await get_hist(s, it["symbol"], it["source"])
-        if not c or not oi:
-            return
-        hits, p_chg, oi_chg, rl, wl, _, _, up_poc, dn_poc, cvd, _, nd, eb = evaluate_all_9_setups(c, oi, it["price"], it["funding"], rl, wl, c15)
-        if not hits or not strict_ok(hits, p_chg, oi_chg, rl, wl, up_poc, dn_poc, cvd, nd, it["funding"], btc):
-            return
-        key = f"{it['symbol']}_EMA9" if any("#9" in h for h in hits) else it["symbol"]
-        if time.time() - cache.get(key, 0) < COOLDOWN_SEC:
-            return
-        await bot.send_message(CHAT_ID, fmt_msg(it, hits, p_chg, oi_chg, rl, wl, up_poc, dn_poc, cvd, nd, c, eb, btc), parse_mode="HTML", disable_web_page_preview=True)
-        async with lock:
-            cache[key] = time.time()
-            st["sent"] += 1
+def check_squeeze(base_url, sym, info, last_ts, now):
+    if now - last_ts < COOLDOWN_SEC:
+        return sym, None
+
+    mode = info["mode"]
+    klines = fetch_json(f"{base_url}/fapi/v1/klines?symbol={sym}&interval=5m&limit=25", timeout=6)
+    if not isinstance(klines, list) or len(klines) < 22:
+        return sym, None
+
+    k_last = klines.pop()
+    k_prev = klines.pop()
+    k_15m_ago = klines.pop(-2)
+
+    c_now = float(k_last[4])
+    c_15m = float(k_15m_ago[1])
+    if c_15m <= 0:
+        return sym, None
+
+    chg_15m = (c_now - c_15m) / c_15m * 100.0
+    if mode == "SHORT_SQUEEZE" and chg_15m < MIN_PRICE_CHG_15M:
+        return sym, None
+    if mode == "LONG_SQUEEZE" and chg_15m > -MIN_PRICE_CHG_15M:
+        return sym, None
+
+    vol_last = float(k_last[7])
+    vol_prev = float(k_prev[7])
+    active_k = k_last if vol_last >= vol_prev else k_prev
+    active_vol = float(active_k[7])
+
+    hist_vols = [float(x[7]) for x in klines[-18:]]
+    avg_vol = sum(hist_vols) / len(hist_vols) if hist_vols else 0
+    if avg_vol <= 0:
+        return sym, None
+
+    vol_ratio = active_vol / avg_vol
+    if vol_ratio < MIN_VOL_RATIO:
+        return sym, None
+
+    taker_buy = float(active_k[10])
+    buy_pct = (taker_buy / active_vol * 100.0) if active_vol > 0 else 50.0
+    sell_pct = 100.0 - buy_pct
+
+    if mode == "SHORT_SQUEEZE" and buy_pct < 55.0:
+        return sym, None
+    if mode == "LONG_SQUEEZE" and sell_pct < 55.0:
+        return sym, None
+
+    oi_data = fetch_json(
+        f"{base_url}/futures/data/openInterestHist?symbol={sym}&period=5m&limit=4",
+        timeout=6,
+    )
+    if not isinstance(oi_data, list) or len(oi_data) < 3:
+        return sym, None
+
+    oi_now = float(oi_data.pop().get("sumOpenInterestValue") or 0)
+    oi_prev = float(oi_data.pop(0).get("sumOpenInterestValue") or 0)
+    oi_chg = ((oi_now - oi_prev) / oi_prev * 100.0) if oi_prev > 0 else 0.0
+    if oi_chg < MIN_OI_CHG_15M:
+        return sym, None
+
+    if mode == "SHORT_SQUEEZE":
+        low_recent = min(float(x[3]) for x in klines[-6:])
+        sl = round(min(low_recent * 0.996, c_now * 0.975), 6)
+        sl_pct = max((c_now - sl) / c_now * 100.0, 1.0)
+        pos_usdt = round(RISK_USDT / (sl_pct / 100.0), 1)
+        tp1 = round(c_now * (1.0 + sl_pct * 2.0 / 100.0), 6)
+        tp2 = round(c_now * (1.0 + sl_pct * 3.5 / 100.0), 6)
+
+        msg = (
+            f"🔥 <b>ШОРТ-СКВИЗ: РОСТ + ОИ + МИНУС ФАНДИНГ</b>\n"
+            f"🪙 Монета: <b>{sym}</b> (🟢 ЛОНГ-ИМПУЛЬС)\n"
+            f"💸 Фандинг: <b>{info['funding_pct']:+.4f}%</b> (шортисты платят!)\n"
+            f"📈 Рост цены (15m): <b>+{chg_15m:.2f}%</b> (24ч: {info['chg24']:+.1f}%)\n"
+            f"📊 ОИ (15m): <b>+{oi_chg:.2f}%</b> | Объём: <b>x{vol_ratio:.1f}</b> (покупки {buy_pct:.0f}%)\n"
+            f"💡 <b>Действие:</b> Вход по тренду / на 30% откате свечи — толпа заперта в шортах и платит фандинг.\n"
+            f"📐 <b>План (риск ${RISK_USDT:.2f} → ~{pos_usdt} USDT):</b>\n"
+            f"• Вход: <code>{c_now}</code> | SL: <code>{sl}</code> (-{sl_pct:.2f}%)\n"
+            f"• TP1 (50% в БУ): <code>{tp1}</code> | TP2: <code>{tp2}</code>"
+        )
+    else:
+        high_recent = max(float(x[2]) for x in klines[-6:])
+        sl = round(max(high_recent * 1.004, c_now * 1.025), 6)
+        sl_pct = max((sl - c_now) / c_now * 100.0, 1.0)
+        pos_usdt = round(RISK_USDT / (sl_pct / 100.0), 1)
+        tp1 = round(c_now * (1.0 - sl_pct * 2.0 / 100.0), 6)
+        tp2 = round(c_now * (1.0 - sl_pct * 3.5 / 100.0), 6)
+
+        msg = (
+            f"🩸 <b>ЛОНГ-СКВИЗ: ПАДЕНИЕ + ОИ + ПЛЮС ФАНДИНГ</b>\n"
+            f"🪙 Монета: <b>{sym}</b> (🔴 ШОРТ-ИМПУЛЬС)\n"
+            f"💸 Фандинг: <b>{info['funding_pct']:+.4f}%</b> (лонгисты перегреты и платят!)\n"
+            f"📉 Падение цены (15m): <b>{chg_15m:.2f}%</b> (24ч: {info['chg24']:+.1f}%)\n"
+            f"📊 ОИ (15m): <b>+{oi_chg:.2f}%</b> | Объём: <b>x{vol_ratio:.1f}</b> (продажи {sell_pct:.0f}%)\n"
+            f"💡 <b>Действие:</b> Вход в шорт на 30% откате свечи — перегретые лонгисты заперты и льют по рынку.\n"
+            f"📐 <b>План (риск ${RISK_USDT:.2f} → ~{pos_usdt} USDT):</b>\n"
+            f"• Вход: <code>{c_now}</code> | SL: <code>{sl}</code> (-{sl_pct:.2f}%)\n"
+            f"• TP1 (50% в БУ): <code>{tp1}</code> | TP2: <code>{tp2}</code>"
+        )
+
+    return sym, msg
 
 
-async def main():
-    bot = Bot(token=BOT_TOKEN) 
-    cache, lock, st = load_cache(), asyncio.Lock(), {"sent": 0}
-    async with aiohttp.ClientSession() as s:
-        src = await get_src(s)
-        btc, uni = await asyncio.gather(get_btc(s, src), get_uni(s, src))
-        await asyncio.gather(*(worker(asyncio.Semaphore(10), s, bot, it, cache, lock, st, btc) for it in uni))
-        print(f"Источник: {src} | Проверено: {len(uni)} | Отправлено: {st['sent']}")
+def main():
+    t0 = time.time()
+    now = int(time.time())
+    cache = load_cache()
+    cache = {k: v for k, v in cache.items() if now - v < COOLDOWN_SEC * 2}
+
+    base_url, candidates = get_candidates()
+    alerts = []
+
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        futures = {
+            pool.submit(check_squeeze, base_url, sym, info, cache.get(sym, 0), now): sym
+            for sym, info in candidates.items()
+        }
+        for fut in as_completed(futures):
+            try:
+                sym, msg = fut.result()
+                if msg:
+                    alerts.append((sym, msg))
+            except Exception:
+                continue
+
+    for sym, msg in alerts[:5]:
+        if send_telegram(msg):
+            cache[sym] = now
+            time.sleep(0.3)
+
     save_cache(cache)
-    await bot.session.close()
+    elapsed = time.time() - t0
+    print(f"Готово за {elapsed:.1f}с | Кандидатов: {len(candidates)} | Сквиз-сигналов: {len(alerts)}")
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    main()
+
 
 
 
