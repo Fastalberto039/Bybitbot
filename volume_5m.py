@@ -124,8 +124,9 @@ def get_candidates():
                 chg24 = float(t.get("priceChangePercent") or 0)
                 if vol24 < MIN_VOL_24H:
                     continue
-                if mode == "SHORT_SQUEEZE" and chg24 <= 0:
+                if mode == "SHORT_SQUEEZE" and chg24 <= 0 and funding_pct > -0.10:
                     continue
+
 
                 candidates[sym] = {
                     "mode": mode,
