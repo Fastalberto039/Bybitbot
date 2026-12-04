@@ -3,6 +3,7 @@ import json
 import time
 import urllib.request
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 # ================= НАСТРОЙКИ ПОРОГОВ (BINANCE FUTURES) =================
@@ -10,8 +11,9 @@ TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
 FAPI_BASES = ["https://binance.com", "https://binance.com", "https://binance.com"]
-MIN_VOL_24H = 5_000_000       # Минимальный 24ч оборот от $5M   # Минимальный 24ч оборот в USDT (отсекает неликвид)
+MIN_VOL_24H = 5_000_000       # Минимальный 24ч оборот в USDT (от $5M)
 RISK_USDT = 2.00              # Базовый риск на сделку в USDT (2% от 100 USDT)
+MAX_POS_USDT = 50.00          # Жёсткий потолок объёма позиции в USDT
 COOLDOWN_SEC = 3600           # Антиспам: не чаще 1 сигнала по одной монете в час
 
 # Режим 1: НАКОПЛЕНИЕ ПОД ШОРТ-СКВИЗ (паттерн CoinGlass MOVEUSDT)
@@ -160,14 +162,19 @@ def check_ema_filter(closes: list, direction: str) -> bool:
         return price > e7 and e7 >= e14 * 0.995 and price > e28
     else:
         return price < e7 and e7 <= e14 * 1.005 and price < e28
+import threading
+CACHE_LOCK = threading.Lock()
+
+
 def analyze_symbol(ticker: dict, funding_pct: float):
     symbol = ticker.get("symbol", "")
     if not symbol.endswith("USDT") or symbol in BLACKLIST:
         return
 
     now = time.time()
-    if now - SENT_CACHE.get(symbol, 0) < COOLDOWN_SEC:
-        return
+    with CACHE_LOCK:
+        if now - SENT_CACHE.get(symbol, 0) < COOLDOWN_SEC:
+            return
 
     vol24 = float(ticker.get("quoteVolume", 0))
     if vol24 < MIN_VOL_24H:
@@ -224,8 +231,9 @@ def analyze_symbol(ticker: dict, funding_pct: float):
                     sl_pct = abs((price - sl_price) / price * 100)
                     if 1.5 <= sl_pct <= 5.0:
                         tp_price = round(price * (1 + (sl_pct * 2.5) / 100), 6)
-                        pos_usdt = round(RISK_USDT / (sl_pct / 100), 2)
-                        SENT_CACHE[symbol] = now
+                        pos_usdt = min(round(RISK_USDT / (sl_pct / 100), 2), MAX_POS_USDT)
+                        with CACHE_LOCK:
+                            SENT_CACHE[symbol] = now
                         msg = (
                             f"🟡 <b>НАКОПЛЕНИЕ ПОД ШОРТ-СКВИЗ (ЛОНГ)</b> [Binance]\n"
                             f"Монета: <b>{symbol}</b> | Оборот 24ч: <b>${vol24/1e6:.1f}M</b>\n"
@@ -237,7 +245,7 @@ def analyze_symbol(ticker: dict, funding_pct: float):
                             f"Лимитка в полке: <code>{round(low_1h * 1.002, 6)}</code>\n"
                             f"Стоп (SL): <code>{sl_price}</code> (-{sl_pct:.2f}%)\n"
                             f"Тейк (TP 2.5:1): <code>{tp_price}</code> (+{sl_pct*2.5:.2f}%)\n"
-                            f"Объём под риск ${RISK_USDT}: <b>{pos_usdt} USDT</b>"
+                            f"Объём (лимит ${MAX_POS_USDT}): <b>{pos_usdt} USDT</b>"
                         )
                         send_telegram(msg)
                         return
@@ -266,8 +274,9 @@ def analyze_symbol(ticker: dict, funding_pct: float):
             sl_pct = abs((price - sl_price) / price * 100)
             if 1.8 <= sl_pct <= 5.0:
                 tp_price = round(price * (1 + (sl_pct * 2.5) / 100), 6)
-                pos_usdt = round(RISK_USDT / (sl_pct / 100), 2)
-                SENT_CACHE[symbol] = now
+                pos_usdt = min(round(RISK_USDT / (sl_pct / 100), 2), MAX_POS_USDT)
+                with CACHE_LOCK:
+                    SENT_CACHE[symbol] = now
                 msg = (
                     f"🟢 <b>ШОРТ-СКВИЗ ИМПУЛЬС (ЛОНГ)</b> [Binance]\n"
                     f"Монета: <b>{symbol}</b> | Оборот 24ч: <b>${vol24/1e6:.1f}M</b>\n"
@@ -278,7 +287,7 @@ def analyze_symbol(ticker: dict, funding_pct: float):
                     f"Вход лимиткой (откат): <code>{round(price * 0.995, 6)}</code>\n"
                     f"Стоп (SL): <code>{sl_price}</code> (-{sl_pct:.2f}%)\n"
                     f"Тейк (TP 2.5:1): <code>{tp_price}</code> (+{sl_pct*2.5:.2f}%)\n"
-                    f"Объём под риск ${RISK_USDT}: <b>{pos_usdt} USDT</b>"
+                    f"Объём (лимит ${MAX_POS_USDT}): <b>{pos_usdt} USDT</b>"
                 )
                 send_telegram(msg)
                 return
@@ -290,8 +299,9 @@ def analyze_symbol(ticker: dict, funding_pct: float):
             sl_pct = abs((sl_price - price) / price * 100)
             if 1.8 <= sl_pct <= 5.0:
                 tp_price = round(price * (1 - (sl_pct * 2.5) / 100), 6)
-                pos_usdt = round(RISK_USDT / (sl_pct / 100), 2)
-                SENT_CACHE[symbol] = now
+                pos_usdt = min(round(RISK_USDT / (sl_pct / 100), 2), MAX_POS_USDT)
+                with CACHE_LOCK:
+                    SENT_CACHE[symbol] = now
                 msg = (
                     f"🔴 <b>ЛОНГ-СКВИЗ ИМПУЛЬС (ШОРТ)</b> [Binance]\n"
                     f"Монета: <b>{symbol}</b> | Оборот 24ч: <b>${vol24/1e6:.1f}M</b>\n"
@@ -302,13 +312,14 @@ def analyze_symbol(ticker: dict, funding_pct: float):
                     f"Вход лимиткой (отскок): <code>{round(price * 1.005, 6)}</code>\n"
                     f"Стоп (SL): <code>{sl_price}</code> (-{sl_pct:.2f}%)\n"
                     f"Тейк (TP 2.5:1): <code>{tp_price}</code> (+{sl_pct*2.5:.2f}%)\n"
-                    f"Объём под риск ${RISK_USDT}: <b>{pos_usdt} USDT</b>"
+                    f"Объём (лимит ${MAX_POS_USDT}): <b>{pos_usdt} USDT</b>"
                 )
                 send_telegram(msg)
 
 
 def run_scan():
-    print(f"[{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')} UTC] Запуск сканирования Binance Futures...")
+    t0 = time.time()
+    print(f"[{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')} UTC] Запуск быстрого сканирования Binance Futures...")
     tickers = get_24h_tickers()
     funding_map = get_funding_map()
     candidates = [
@@ -318,18 +329,24 @@ def run_scan():
         and float(t.get("quoteVolume", 0)) >= MIN_VOL_24H
     ]
     print(f"Монет с оборотом >= ${MIN_VOL_24H/1e6:.0f}M: {len(candidates)}")
-    for t in candidates:
+
+    def worker(t):
         sym = t.get("symbol", "")
         try:
             analyze_symbol(t, funding_map.get(sym, 0.0))
-            time.sleep(0.10)
         except Exception as e:
             print(f"Ошибка {sym}: {e}")
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        pool.map(worker, candidates)
+
     save_cache(SENT_CACHE)
+    print(f"Сканирование завершено за {time.time() - t0:.2f} сек.")
 
 
 if __name__ == "__main__":
     run_scan()
+
 
 
 
