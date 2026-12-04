@@ -10,7 +10,7 @@ TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
 FAPI_BASES = ["https://binance.com", "https://binance.com", "https://binance.com"]
-MIN_VOL_24H = 15_000_000      # Минимальный 24ч оборот в USDT (отсекает неликвид)
+MIN_VOL_24H = 5_000_000       # Минимальный 24ч оборот от $5M   # Минимальный 24ч оборот в USDT (отсекает неликвид)
 RISK_USDT = 2.00              # Базовый риск на сделку в USDT (2% от 100 USDT)
 COOLDOWN_SEC = 3600           # Антиспам: не чаще 1 сигнала по одной монете в час
 
