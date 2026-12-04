@@ -1,6 +1,8 @@
 import os
+import json
 import time
-import requests
+import urllib.request
+import urllib.parse
 from datetime import datetime, timezone
 
 # ================= НАСТРОЙКИ ПОРОГОВ =================
@@ -32,7 +34,36 @@ SQZ_FUNDING_BOTTOM = -0.10    # Фандинг <= -0.10% для разворот
 SQZ_FUNDING_LONG = 0.05       # Фандинг >= +0.05% для лонг-сквиза (шорт-сигнал)
 
 BLACKLIST = {"BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "USDCUSDT"}
-SENT_CACHE = {}
+CACHE_FILE = "cooldown_cache.json"
+
+
+def load_cache():
+    if os.path.exists(CACHE_FILE):
+        try:
+            with open(CACHE_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+
+def save_cache(cache: dict):
+    try:
+        with open(CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(cache, f)
+    except Exception as e:
+        print(f"Ошибка сохранения кэша: {e}")
+
+
+SENT_CACHE = load_cache()
+
+
+def http_get(url: str, params: dict = None, timeout: int = 12):
+    if params:
+        url = f"{url}?{urllib.parse.urlencode(params)}"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 
 
 def send_telegram(text: str):
@@ -40,44 +71,42 @@ def send_telegram(text: str):
         print("Нет TELEGRAM_TOKEN или TELEGRAM_CHAT_ID:\n", text)
         return
     url = f"https://telegram.org{TELEGRAM_TOKEN}/sendMessage"
-    payload = {
+    data = json.dumps({
         "chat_id": TELEGRAM_CHAT_ID,
         "text": text,
         "parse_mode": "HTML",
         "disable_web_page_preview": True,
-    }
+    }).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
     try:
-        requests.post(url, json=payload, timeout=10)
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            resp.read()
     except Exception as e:
         print(f"Ошибка отправки в Telegram: {e}")
 
 
 def get_tickers():
-    url = f"{BYBIT_BASE}/v5/market/tickers"
-    r = requests.get(url, params={"category": "linear"}, timeout=15).json()
+    r = http_get(f"{BYBIT_BASE}/v5/market/tickers", {"category": "linear"}, timeout=15)
     return r.get("result", {}).get("list", [])
 
 
 def get_klines(symbol: str, interval: str = "5", limit: int = 20):
-    url = f"{BYBIT_BASE}/v5/market/kline"
     params = {"category": "linear", "symbol": symbol, "interval": interval, "limit": limit}
-    r = requests.get(url, params=params, timeout=10).json()
+    r = http_get(f"{BYBIT_BASE}/v5/market/kline", params, timeout=10)
     items = r.get("result", {}).get("list", [])
-    return list(reversed(items))  # от старых к новым
+    return list(reversed(items))
 
 
 def get_open_interest(symbol: str, interval: str = "5min", limit: int = 15):
-    url = f"{BYBIT_BASE}/v5/market/open-interest"
     params = {"category": "linear", "symbol": symbol, "intervalTime": interval, "limit": limit}
-    r = requests.get(url, params=params, timeout=10).json()
+    r = http_get(f"{BYBIT_BASE}/v5/market/open-interest", params, timeout=10)
     items = r.get("result", {}).get("list", [])
     return list(reversed(items))
 
 
 def get_ls_ratio(symbol: str):
-    url = f"{BYBIT_BASE}/v5/market/account-ratio"
     params = {"category": "linear", "symbol": symbol, "period": "15min", "limit": 1}
-    r = requests.get(url, params=params, timeout=10).json()
+    r = http_get(f"{BYBIT_BASE}/v5/market/account-ratio", params, timeout=10)
     items = r.get("result", {}).get("list", [])
     if not items:
         return None
@@ -86,6 +115,21 @@ def get_ls_ratio(symbol: str):
     if sell_r == 0:
         return None
     return round(buy_r / sell_r, 2)
+
+
+def get_recent_trades_delta(symbol: str, limit: int = 500):
+    params = {"category": "linear", "symbol": symbol, "limit": limit}
+    r = http_get(f"{BYBIT_BASE}/v5/market/recent-trade", params, timeout=10)
+    trades = r.get("result", {}).get("list", [])
+    if not trades:
+        return 50.0, 50.0
+    buy_vol = sum(float(t["size"]) for t in trades if t.get("side") == "Buy")
+    sell_vol = sum(float(t["size"]) for t in trades if t.get("side") == "Sell")
+    total = buy_vol + sell_vol
+    if total == 0:
+        return 50.0, 50.0
+    return round(buy_vol / total * 100, 1), round(sell_vol / total * 100, 1)
+
 
 
 def get_recent_trades_delta(symbol: str, limit: int = 500):
